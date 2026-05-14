@@ -1,0 +1,29 @@
+# Replace project_id after `supabase link` or set via CLI.
+# Edge Functions below disable Supabase JWT verification so the app can call them with anon + custom admin token.
+
+project_id = "your-supabase-project-ref"
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[api]
+enabled = true
+
+[functions.submit-prediction]
+verify_jwt = false
+
+[functions.admin-login]
+verify_jwt = false
+
+[functions.admin-save-results]
+verify_jwt = false
+
+[functions.recalculate-leaderboard]
+verify_jwt = false
+
+[functions.export-submissions]
+verify_jwt = false
+
+[functions.admin-fetch]
+verify_jwt = false
