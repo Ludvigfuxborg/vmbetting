@@ -1,10 +1,10 @@
-/** Knockout stages: counts must match these keys */
+/** Knockout stages for scoring (teams reaching stage, not bracket slot). */
 export const KNOCKOUT_STAGES = [
-  { key: "round_32", label: "Lag till 16-delsfinal", count: 32, pointsPerTeam: 1 },
-  { key: "round_16", label: "Lag till åttondelsfinal", count: 16, pointsPerTeam: 2 },
-  { key: "quarter", label: "Lag till kvartsfinal", count: 8, pointsPerTeam: 4 },
-  { key: "semi", label: "Lag till semifinal", count: 4, pointsPerTeam: 6 },
-  { key: "final_two", label: "Lag till final", count: 2, pointsPerTeam: 8 },
+  { key: "round_32", label: "16-delsfinal", pointsPerTeam: 1 },
+  { key: "round_16", label: "Åttondelsfinal", pointsPerTeam: 2 },
+  { key: "quarter", label: "Kvartsfinal", pointsPerTeam: 4 },
+  { key: "semi", label: "Semifinal", pointsPerTeam: 6 },
+  { key: "final_two", label: "Final", pointsPerTeam: 8 },
 ] as const;
 
 export type KnockoutStageKey = (typeof KNOCKOUT_STAGES)[number]["key"];
@@ -23,8 +23,11 @@ export type ScoringLogInput = {
 
 export type ScoreBreakdown = {
   group_position_points: number;
-  group_match_points: number;
-  knockout_points: number;
+  round_32_points: number;
+  round_16_points: number;
+  quarter_points: number;
+  semi_points: number;
+  final_points: number;
   medal_points: number;
   bonus_points: number;
   total_points: number;
@@ -33,11 +36,9 @@ export type ScoreBreakdown = {
 };
 
 export type TeamRow = { id: string; name: string; group_letter: string; flag: string; sort_order: number };
-export type MatchRow = { id: string; round: number; match_order: number; home_team_id: string; away_team_id: string };
 
 export type ParticipantPredictionBundle = {
   groupStandings: { group_letter: string; team_id: string; predicted_position: number }[];
-  matchPredictions: { match_id: string; prediction: "1" | "X" | "2" }[];
   knockout: { stage: string; team_id: string }[];
   medals: { medal: MedalKey; team_id: string }[];
   bonus: { sweden_first_scorer: string; top_scorer: string; top_scorer_goals: number | null };
@@ -45,17 +46,18 @@ export type ParticipantPredictionBundle = {
 
 export type ActualBundle = {
   groupStandings: { group_letter: string; team_id: string; actual_position: number }[];
-  matchResults: { match_id: string; actual_result: "1" | "X" | "2" }[];
   knockout: { stage: string; team_id: string }[];
   medals: { medal: MedalKey; team_id: string }[];
   bonus: { sweden_first_scorer: string | null; top_scorer: string | null; top_scorer_goals: number | null };
 };
 
-function buildMap<T extends Record<string, unknown>>(rows: T[], key: keyof T, val: keyof T): Map<string, T[keyof T]> {
-  const m = new Map<string, T[keyof T]>();
-  for (const r of rows) m.set(String(r[key]), r[val]);
-  return m;
-}
+const STAGE_TO_COLUMN: Record<KnockoutStageKey, keyof Pick<ScoreBreakdown, "round_32_points" | "round_16_points" | "quarter_points" | "semi_points" | "final_points">> = {
+  round_32: "round_32_points",
+  round_16: "round_16_points",
+  quarter: "quarter_points",
+  semi: "semi_points",
+  final_two: "final_points",
+};
 
 export function scoreParticipant(
   pred: ParticipantPredictionBundle,
@@ -83,38 +85,39 @@ export function scoreParticipant(
     }
   }
 
-  let group_match_points = 0;
-  const actualByMatch = buildMap(actual.matchResults as { match_id: string; actual_result: string }[], "match_id", "actual_result");
-  for (const mp of pred.matchPredictions) {
-    const ar = actualByMatch.get(mp.match_id);
-    if (ar && ar === mp.prediction) {
-      group_match_points += 1;
-      logs.push({
-        category: "Gruppmatch",
-        description: `Rätt tecken match ${mp.match_id.slice(0, 8)}…`,
-        points: 1,
-      });
-    }
-  }
+  const stagePoints = {
+    round_32_points: 0,
+    round_16_points: 0,
+    quarter_points: 0,
+    semi_points: 0,
+    final_points: 0,
+  };
 
-  let knockout_points = 0;
   const actualKnockByStage = new Map<string, Set<string>>();
   for (const k of actual.knockout) {
     if (!actualKnockByStage.has(k.stage)) actualKnockByStage.set(k.stage, new Set());
     actualKnockByStage.get(k.stage)!.add(k.team_id);
   }
-  const stageMeta = new Map(KNOCKOUT_STAGES.map((s) => [s.key, s]));
-  for (const pk of pred.knockout) {
-    const set = actualKnockByStage.get(pk.stage);
-    const meta = stageMeta.get(pk.stage as KnockoutStageKey);
-    if (set && meta && set.has(pk.team_id)) {
-      knockout_points += meta.pointsPerTeam;
-      const t = teamById.get(pk.team_id);
-      logs.push({
-        category: "Slutspel",
-        description: `Rätt lag i ${meta.label}: ${t?.name ?? pk.team_id}`,
-        points: meta.pointsPerTeam,
-      });
+  const predKnockByStage = new Map<string, Set<string>>();
+  for (const k of pred.knockout) {
+    if (!predKnockByStage.has(k.stage)) predKnockByStage.set(k.stage, new Set());
+    predKnockByStage.get(k.stage)!.add(k.team_id);
+  }
+
+  for (const st of KNOCKOUT_STAGES) {
+    const predSet = predKnockByStage.get(st.key) ?? new Set();
+    const actualSet = actualKnockByStage.get(st.key) ?? new Set();
+    const col = STAGE_TO_COLUMN[st.key];
+    for (const teamId of predSet) {
+      if (actualSet.has(teamId)) {
+        stagePoints[col] += st.pointsPerTeam;
+        const t = teamById.get(teamId);
+        logs.push({
+          category: st.label,
+          description: `Rätt lag i ${st.label}: ${t?.name ?? teamId}`,
+          points: st.pointsPerTeam,
+        });
+      }
     }
   }
 
@@ -125,9 +128,10 @@ export function scoreParticipant(
     if (at && at === pm.team_id) {
       medal_points += 10;
       const t = teamById.get(pm.team_id);
+      const label = pm.medal === "gold" ? "Guld" : pm.medal === "silver" ? "Silver" : "Brons";
       logs.push({
         category: "Medalj",
-        description: `Rätt ${pm.medal}: ${t?.name ?? pm.team_id}`,
+        description: `Rätt ${label}: ${t?.name ?? pm.team_id}`,
         points: 10,
       });
     }
@@ -146,7 +150,14 @@ export function scoreParticipant(
   }
 
   const total_points =
-    group_position_points + group_match_points + knockout_points + medal_points + bonus_points;
+    group_position_points +
+    stagePoints.round_32_points +
+    stagePoints.round_16_points +
+    stagePoints.quarter_points +
+    stagePoints.semi_points +
+    stagePoints.final_points +
+    medal_points +
+    bonus_points;
 
   let tie_breaker_difference: number | null = null;
   const ag = actual.bonus.top_scorer_goals;
@@ -157,8 +168,7 @@ export function scoreParticipant(
 
   return {
     group_position_points,
-    group_match_points,
-    knockout_points,
+    ...stagePoints,
     medal_points,
     bonus_points,
     total_points,

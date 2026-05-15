@@ -6,8 +6,27 @@ type Lb = {
   participant_id: string;
   total_points: number;
   group_position_points: number;
-  group_match_points: number;
-  knockout_points: number;
+  round_32_points?: number;
+  round_16_points?: number;
+  quarter_points?: number;
+  semi_points?: number;
+  final_points?: number;
+  medal_points: number;
+  bonus_points: number;
+  tie_breaker_difference: number | null;
+};
+
+type Row = {
+  participant_id: string;
+  full_name: string;
+  submitted_at: string | null;
+  total_points: number;
+  group_position_points: number;
+  round_32_points: number;
+  round_16_points: number;
+  quarter_points: number;
+  semi_points: number;
+  final_points: number;
   medal_points: number;
   bonus_points: number;
   tie_breaker_difference: number | null;
@@ -16,20 +35,7 @@ type Lb = {
 type P = { id: string; full_name: string; submitted_at: string | null };
 
 export function HomePage() {
-  const [rows, setRows] = useState<
-    {
-      participant_id: string;
-      full_name: string;
-      submitted_at: string | null;
-      total_points: number;
-      group_position_points: number;
-      group_match_points: number;
-      knockout_points: number;
-      medal_points: number;
-      bonus_points: number;
-      tie_breaker_difference: number | null;
-    }[]
-  >([]);
+  const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
@@ -61,7 +67,7 @@ export function HomePage() {
       }
       if (!alive) return;
       const lbBy = new Map(lb.map((x) => [x.participant_id, x]));
-      const merged = (parts ?? []).map((p: P) => {
+      const merged: Row[] = (parts ?? []).map((p: P) => {
         const l = lbBy.get(p.id);
         return {
           participant_id: p.id,
@@ -69,8 +75,11 @@ export function HomePage() {
           submitted_at: p.submitted_at,
           total_points: l?.total_points ?? 0,
           group_position_points: l?.group_position_points ?? 0,
-          group_match_points: l?.group_match_points ?? 0,
-          knockout_points: l?.knockout_points ?? 0,
+          round_32_points: l?.round_32_points ?? 0,
+          round_16_points: l?.round_16_points ?? 0,
+          quarter_points: l?.quarter_points ?? 0,
+          semi_points: l?.semi_points ?? 0,
+          final_points: l?.final_points ?? 0,
           medal_points: l?.medal_points ?? 0,
           bonus_points: l?.bonus_points ?? 0,
           tie_breaker_difference: l?.tie_breaker_difference ?? null,
@@ -97,7 +106,7 @@ export function HomePage() {
   }, []);
 
   const placering = useMemo(() => {
-    const out: { rank: number; row: (typeof rows)[number] }[] = [];
+    const out: { rank: number; row: Row }[] = [];
     let lastKey = "";
     let rank = 0;
     let i = 0;
@@ -114,131 +123,140 @@ export function HomePage() {
   }, [rows]);
 
   return (
-    <div style={{ padding: "18px 0 28px" }}>
+    <div className="home-page">
       <div className="container">
-        <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "start" }}>
+        <div className="home-hero">
           <div>
             <h1 className="h1">Tips Fotbolls-VM 2026</h1>
-            <p className="muted" style={{ margin: 0, maxWidth: "62ch" }}>
-              Ett familje-tips för fotbolls-VM 2026. Fyll i hela flödet och skicka in ett enda tips — sedan är det låst.
+            <p className="muted home-intro">
+              Ett familje-tips för fotbolls-VM 2026. Tippa gruppspel och slutspel steg för steg — sedan är tipset låst.
             </p>
           </div>
-          <Link className="btn btn-secondary" to="/admin" style={{ whiteSpace: "nowrap" }}>
+          <Link className="btn btn-secondary" to="/admin">
             Admin
           </Link>
         </div>
 
-        <div className="card" style={{ marginTop: 16, padding: 16 }}>
-          <h2 className="h2" style={{ marginTop: 0 }}>
-            Instruktioner
-          </h2>
-          <ol className="muted" style={{ margin: 0, paddingLeft: 18 }}>
+        <div className="card home-card">
+          <h2 className="h2">Instruktioner</h2>
+          <ol className="muted home-list">
             <li>Skriv ditt fullständiga namn</li>
-            <li>Tippa grupperna</li>
-            <li>Tippa gruppspelsmatcherna med 1, X eller 2</li>
-            <li>Tippa vilka lag som når varje slutspelsrunda</li>
-            <li>Svara på bonusfrågorna</li>
-            <li>Granska ditt tips</li>
-            <li>Tryck på “Skicka in”</li>
-            <li>När tipset är inskickat är det låst</li>
+            <li>Ranka alla 12 grupper</li>
+            <li>Välj de 8 bästa grupptreorna</li>
+            <li>Tippa vinnare i 16-delsfinal, åttondel, kvartsfinal, semifinal och final</li>
+            <li>Välj bronsmedaljör och svara på bonusfrågor</li>
+            <li>Granska och skicka in — tipset låses</li>
           </ol>
         </div>
 
-        <div className="card" style={{ marginTop: 12, padding: 16 }}>
-          <h2 className="h2" style={{ marginTop: 0 }}>
-            Poäng (kortfattat)
-          </h2>
-          <ul className="muted" style={{ margin: 0, paddingLeft: 18 }}>
+        <div className="card home-card">
+          <h2 className="h2">Poäng (kortfattat)</h2>
+          <ul className="muted home-list">
             <li>Grupposition: 1 poäng per lag på exakt rätt placering</li>
-            <li>Gruppmatch: 1 poäng per rätt 1/X/2</li>
-            <li>Slutspel: 1/2/4/6/8 poäng per rätt lag beroende på runda</li>
-            <li>Medaljer: 10 poäng per rätt medaljplats</li>
-            <li>Bonus: 5 poäng vardera för Sveriges första målskytt och skytteligavinnare (textmatchning)</li>
-            <li>Utslagsfrågan om skytteligamål används bara vid lika totalpoäng</li>
+            <li>16-delsfinal: 1p · Åttondel: 2p · Kvartsfinal: 4p · Semifinal: 6p · Final: 8p per rätt lag</li>
+            <li>Medaljer: 10 poäng per rätt medalj (guld, silver, brons)</li>
+            <li>Bonus: 5 poäng vardera för Sveriges första målskytt och skytteligavinnare</li>
+            <li>Skytteligamål används bara vid lika totalpoäng</li>
           </ul>
         </div>
 
-        <div style={{ marginTop: 14, display: "grid", gap: 10 }}>
-          <Link className="btn btn-primary" to="/tippa">
-            Börja tippa
-          </Link>
-        </div>
+        <Link className="btn btn-primary home-cta" to="/tippa">
+          Börja tippa
+        </Link>
 
-        <div style={{ marginTop: 18 }}>
+        <section className="home-lb">
           <h2 className="h2">Leaderboard</h2>
-          <p className="muted" style={{ marginTop: 0 }}>
-            Listan uppdateras när resultat är inlagda och poäng räknas om.
-          </p>
+          <p className="muted">Uppdateras när admin matar in resultat och räknar om.</p>
           {loading && <p className="muted">Laddar…</p>}
-          {err && <p style={{ color: "var(--danger)" }}>{err}</p>}
+          {err && <p className="sim-error">{err}</p>}
           {!loading && !rows.length && <p className="muted">Inga inskickade tips ännu.</p>}
 
           {!!rows.length && (
-          <div className="table-wrap lb-desktop-table">
-            <table className="simple">
-              <thead>
-                <tr>
-                  <th>Placering</th>
-                  <th>Namn</th>
-                  <th>Poäng</th>
-                  <th>Gruppositioner</th>
-                  <th>Gruppmatcher</th>
-                  <th>Slutspel</th>
-                  <th>Medaljer</th>
-                  <th>Bonus</th>
-                </tr>
-              </thead>
-              <tbody>
-                {placering.map(({ rank, row }) => (
-                  <tr key={row.participant_id}>
-                    <td>{rank}</td>
-                    <td>{row.full_name}</td>
-                    <td>{row.total_points}</td>
-                    <td>{row.group_position_points}</td>
-                    <td>{row.group_match_points}</td>
-                    <td>{row.knockout_points}</td>
-                    <td>{row.medal_points}</td>
-                    <td>{row.bonus_points}</td>
+            <div className="table-wrap lb-desktop-table">
+              <table className="simple lb-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Namn</th>
+                    <th>P</th>
+                    <th>Grp</th>
+                    <th>16</th>
+                    <th>8</th>
+                    <th>Kv</th>
+                    <th>Semi</th>
+                    <th>Fin</th>
+                    <th>Med</th>
+                    <th>Bon</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {placering.map(({ rank, row }) => (
+                    <tr key={row.participant_id}>
+                      <td>{rank}</td>
+                      <td>{row.full_name}</td>
+                      <td>{row.total_points}</td>
+                      <td>{row.group_position_points}</td>
+                      <td>{row.round_32_points}</td>
+                      <td>{row.round_16_points}</td>
+                      <td>{row.quarter_points}</td>
+                      <td>{row.semi_points}</td>
+                      <td>{row.final_points}</td>
+                      <td>{row.medal_points}</td>
+                      <td>{row.bonus_points}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
 
           {!!rows.length && (
-          <div className="lb-mobile-cards">
-            {placering.map(({ rank, row }) => (
-              <div className="lb-card" key={`m-${row.participant_id}`}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "baseline" }}>
-                  <div style={{ fontWeight: 800 }}>{rank}. {row.full_name}</div>
-                  <div style={{ fontWeight: 900 }}>{row.total_points} p</div>
+            <div className="lb-mobile-cards">
+              {placering.map(({ rank, row }) => (
+                <div className="lb-card" key={row.participant_id}>
+                  <div className="lb-card-top">
+                    <span className="lb-card-name">
+                      {rank}. {row.full_name}
+                    </span>
+                    <span className="lb-card-pts">{row.total_points} p</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>Gruppositioner</span>
+                    <span>{row.group_position_points}</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>16-delsfinal</span>
+                    <span>{row.round_32_points}</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>Åttondel</span>
+                    <span>{row.round_16_points}</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>Kvartsfinal</span>
+                    <span>{row.quarter_points}</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>Semifinal</span>
+                    <span>{row.semi_points}</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>Final</span>
+                    <span>{row.final_points}</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>Medaljer</span>
+                    <span>{row.medal_points}</span>
+                  </div>
+                  <div className="lb-row muted">
+                    <span>Bonus</span>
+                    <span>{row.bonus_points}</span>
+                  </div>
                 </div>
-                <div className="lb-row muted">
-                  <span>Gruppositioner</span>
-                  <span>{row.group_position_points}</span>
-                </div>
-                <div className="lb-row muted">
-                  <span>Gruppmatcher</span>
-                  <span>{row.group_match_points}</span>
-                </div>
-                <div className="lb-row muted">
-                  <span>Slutspel</span>
-                  <span>{row.knockout_points}</span>
-                </div>
-                <div className="lb-row muted">
-                  <span>Medaljer</span>
-                  <span>{row.medal_points}</span>
-                </div>
-                <div className="lb-row muted">
-                  <span>Bonus</span>
-                  <span>{row.bonus_points}</span>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );

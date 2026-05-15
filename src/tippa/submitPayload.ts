@@ -1,27 +1,51 @@
-import { GROUP_LETTERS, type KnockoutStageKey } from "@/lib/scoring";
+import { deriveKnockoutByStage, deriveMedals, getMatchesForStage } from "@/lib/bracket";
+import { GROUP_LETTERS } from "@/lib/scoring";
 import type { Draft } from "@/tippa/draft";
 
-export function buildSubmitPayload(draft: Draft, matchIds: string[]) {
+export function buildSubmitPayload(draft: Draft) {
   const groupStandings: Record<string, string[]> = Object.fromEntries(
     GROUP_LETTERS.map((g) => [g, (draft.groupSlots[g] ?? []).filter(Boolean) as string[]])
   );
-  const matchPredictions: Record<string, "1" | "X" | "2"> = {};
-  for (const id of matchIds) {
-    const p = draft.matches[id];
-    if (p === "1" || p === "X" || p === "2") matchPredictions[id] = p;
+
+  const knockout = deriveKnockoutByStage(draft.groupSlots, draft.thirdPlaceSelected, draft.bracketWinners);
+  const medals = deriveMedals(draft.bracketWinners, draft.bronzeTeamId);
+  if (!medals) throw new Error("Medaljer saknas");
+
+  const bracketMatches: {
+    stage: string;
+    matchIndex: number;
+    homeTeamId: string;
+    awayTeamId: string;
+    winnerTeamId: string;
+  }[] = [];
+
+  const stages = ["r32", "r16", "qf", "sf", "final"] as const;
+  for (const stage of stages) {
+    const matches = getMatchesForStage(stage, draft.groupSlots, draft.thirdPlaceSelected, draft.bracketWinners);
+    const winners =
+      stage === "final"
+        ? [draft.bracketWinners.final]
+        : draft.bracketWinners[stage];
+    matches.forEach((m, i) => {
+      const w = winners[i];
+      if (!w) return;
+      bracketMatches.push({
+        stage,
+        matchIndex: m.index,
+        homeTeamId: m.homeTeamId,
+        awayTeamId: m.awayTeamId,
+        winnerTeamId: w,
+      });
+    });
   }
-  const knockout: Record<KnockoutStageKey, string[]> = {} as Record<KnockoutStageKey, string[]>;
-  for (const k of Object.keys(draft.knockout) as KnockoutStageKey[]) knockout[k] = draft.knockout[k] ?? [];
+
   return {
     fullName: draft.fullName.trim(),
     groupStandings,
-    matchPredictions,
+    thirdPlaceTeams: draft.thirdPlaceSelected,
+    bracketMatches,
     knockout,
-    medals: {
-      gold: draft.medals.gold!,
-      silver: draft.medals.silver!,
-      bronze: draft.medals.bronze!,
-    },
+    medals,
     bonus: {
       swedenFirstScorer: draft.bonus.swedenFirstScorer,
       topScorer: draft.bonus.topScorer,

@@ -50,9 +50,10 @@ supabase db reset
 ### Alternativ B: SQL Editor i dashboard
 
 1. Kör innehållet i `supabase/migrations/20260514120000_init.sql`.
-2. Kör därefter `supabase/seed.sql`.
+2. Kör `supabase/migrations/20260515130000_simulator_flow.sql` (nya tabeller + leaderboard-kolumner).
+3. Kör därefter `supabase/seed.sql`.
 
-Seed skapar alla lag och alla gruppspelsmatcher (72 st).
+Seed skapar alla lag och gruppspelsmatcher (används inte längre i deltagarflödet, men finns kvar i databasen).
 
 ## Edge Functions: secrets och deploy
 
@@ -102,13 +103,18 @@ Deploy:
 
 Repo innehåller `vercel.json` med SPA-rewrite till `index.html`.
 
+## Deltagarflöde (simulator)
+
+1. Namn → 2. Gruppspel (ranka A–L) → 3. Välj 8 bästa grupptreor → 4–8. Tippa vinnare per slutspelsrunda (16-dels → final) → 9. Bonus → 10. Granska & skicka in.
+
+16-delsfinal genereras automatiskt från grupptips + valda grupptreor enligt deterministisk mall i `src/lib/bracket.ts` (dokumenterad i kod).
+
 ## Poängmodell (kort)
 
 - Grupposition: 1p per lag på exakt rätt placering i gruppen.
-- Gruppmatch: 1p per rätt 1/X/2.
-- Slutspel: 1/2/4/6/8p per rätt lag beroende på runda (32 → final-lag).
-- Medaljer: 10p per rätt medaljplats.
-- Bonus: 5p vardera för Sveriges första målskytt och skytteligavinnare (trim + case-insensitive matchning).
+- Slutspel (lag som når rundan, inte exakt matchplacering): 16-dels 1p, åttondel 2p, kvartsfinal 4p, semifinal 6p, final 8p per rätt lag.
+- Medaljer: 10p per rätt medalj (guld/silver/brons, exakt plats).
+- Bonus: 5p vardera för Sveriges första målskytt och skytteligavinnare (trim + case-insensitive).
 - Utslagsfrågan (skytteligamål): påverkar **inte** totalpoäng, endast rankning vid lika.
 
 ## Testa

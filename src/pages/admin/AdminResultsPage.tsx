@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { GROUP_LETTERS, KNOCKOUT_STAGES, type GroupLetter, type KnockoutStageKey } from "@/lib/scoring";
+import { getAllThirdPlaceTeams } from "@/lib/bracket";
+import { KNOCKOUT_STAGES, type KnockoutStageKey } from "@/lib/scoring";
+import type { GroupLetter } from "@/lib/scoring";
 import { getAdminToken } from "@/lib/adminSession";
 import { invokeFunction } from "@/lib/edge";
-import type { Match, Team } from "@/hooks/useTeamsMatches";
+import type { Team } from "@/hooks/useTeams";
+import { GroupStageSimulator } from "@/components/simulator/GroupStageSimulator";
+import { SectionHeading } from "@/components/simulator/SectionHeading";
+import { TeamPill } from "@/components/simulator/TeamPill";
 import { emptyGroupSlots, groupsComplete, type GroupSlots } from "@/tippa/draft";
-import { GroupStep } from "@/components/tippa/GroupStep";
-import { MatchRoundStep, matchesRoundComplete } from "@/components/tippa/MatchRoundStep";
-import { KnockoutStep, knockoutValid } from "@/components/tippa/KnockoutStep";
 
-type ActualRowGS = { group_letter: string; team_id: string; actual_position: number };
-type ActualRowMR = { match_id: string; actual_result: "1" | "X" | "2" };
-type ActualRowKO = { stage: string; team_id: string };
-type ActualRowMD = { medal: "gold" | "silver" | "bronze"; team_id: string };
-
-function rowsToSlots(rows: ActualRowGS[]): GroupSlots {
+function rowsToSlots(rows: { group_letter: string; team_id: string; actual_position: number }[]): GroupSlots {
   const s = emptyGroupSlots();
   for (const r of rows) {
     const g = r.group_letter as GroupLetter;
@@ -23,20 +20,24 @@ function rowsToSlots(rows: ActualRowGS[]): GroupSlots {
   return s;
 }
 
+function slotsToRows(slots: GroupSlots) {
+  return (Object.entries(slots) as [GroupLetter, (string | null)[]][]).flatMap(([group_letter, arr]) =>
+    (arr.filter(Boolean) as string[]).map((team_id, i) => ({
+      group_letter,
+      team_id,
+      actual_position: i + 1,
+    }))
+  );
+}
+
 function emptyKnockout(): Record<KnockoutStageKey, string[]> {
   const o = {} as Record<KnockoutStageKey, string[]>;
   for (const st of KNOCKOUT_STAGES) o[st.key] = [];
   return o;
 }
 
-function rowsToKnockout(rows: ActualRowKO[]): Record<KnockoutStageKey, string[]> {
-  const o = emptyKnockout();
-  for (const r of rows) {
-    if (!KNOCKOUT_STAGES.some((s) => s.key === r.stage)) continue;
-    const k = r.stage as KnockoutStageKey;
-    o[k].push(r.team_id);
-  }
-  return o;
+function stageCount(key: KnockoutStageKey): number {
+  return key === "round_32" ? 32 : key === "round_16" ? 16 : key === "quarter" ? 8 : key === "semi" ? 4 : 2;
 }
 
 export function AdminResultsPage() {
@@ -45,14 +46,12 @@ export function AdminResultsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
   const [teams, setTeams] = useState<Team[]>([]);
-  const [matches, setMatches] = useState<Match[]>([]);
   const [groupSlots, setGroupSlots] = useState<GroupSlots>(() => emptyGroupSlots());
-  const [matchPicks, setMatchPicks] = useState<Record<string, "1" | "X" | "2" | "">>({});
+  const [thirdSelected, setThirdSelected] = useState<string[]>([]);
   const [knockout, setKnockout] = useState<Record<KnockoutStageKey, string[]>>(() => emptyKnockout());
   const [medals, setMedals] = useState<{ gold?: string; silver?: string; bronze?: string }>({});
-  const [bonus, setBonus] = useState<{ sweden: string; top: string; goals: string }>({ sweden: "", top: "", goals: "" });
+  const [bonus, setBonus] = useState({ sweden: "", top: "", goals: "" });
 
   const teamById = useMemo(() => new Map(teams.map((t) => [t.id, t])), [teams]);
 
@@ -60,29 +59,28 @@ export function AdminResultsPage() {
     let alive = true;
     (async () => {
       setLoading(true);
-      setErr(null);
       try {
         const res = await invokeFunction<{
           teams: Team[];
-          matches: Match[];
           actuals: {
-            groupStandings: ActualRowGS[];
-            matchResults: ActualRowMR[];
-            knockout: ActualRowKO[];
-            medals: ActualRowMD[];
+            groupStandings: { group_letter: string; team_id: string; actual_position: number }[];
+            thirdPlace: { team_id: string }[];
+            knockout: { stage: string; team_id: string }[];
+            medals: { medal: "gold" | "silver" | "bronze"; team_id: string }[];
             bonus: { sweden_first_scorer: string | null; top_scorer: string | null; top_scorer_goals: number | null } | null;
           };
         }>("admin-fetch", { scope: "all" }, token);
         if (!alive) return;
         setTeams(res.teams ?? []);
-        setMatches(res.matches ?? []);
         setGroupSlots(rowsToSlots(res.actuals?.groupStandings ?? []));
-        const mp: Record<string, "1" | "X" | "2" | ""> = {};
-        for (const m of res.matches ?? []) mp[m.id] = "";
-        for (const r of res.actuals?.matchResults ?? []) mp[r.match_id] = r.actual_result;
-        setMatchPicks(mp);
-        setKnockout(rowsToKnockout(res.actuals?.knockout ?? []));
-        const md: { gold?: string; silver?: string; bronze?: string } = {};
+        setThirdSelected((res.actuals?.thirdPlace ?? []).map((x) => x.team_id));
+        const ko = emptyKnockout();
+        for (const r of res.actuals?.knockout ?? []) {
+          const k = r.stage as KnockoutStageKey;
+          if (ko[k]) ko[k].push(r.team_id);
+        }
+        setKnockout(ko);
+        const md: typeof medals = {};
         for (const r of res.actuals?.medals ?? []) md[r.medal] = r.team_id;
         setMedals(md);
         const b = res.actuals?.bonus;
@@ -102,42 +100,39 @@ export function AdminResultsPage() {
     };
   }, [token]);
 
-  const canSave = useMemo(() => {
-    if (!matches.length) return false;
-    if (!groupsComplete(groupSlots)) return false;
-    if (!matchesRoundComplete(1, matches, matchPicks)) return false;
-    if (!matchesRoundComplete(2, matches, matchPicks)) return false;
-    if (!matchesRoundComplete(3, matches, matchPicks)) return false;
-    if (!knockoutValid(knockout, medals)) return false;
-    return true;
-  }, [groupSlots, knockout, matchPicks, matches, medals]);
+  const thirds = useMemo(() => getAllThirdPlaceTeams(groupSlots), [groupSlots]);
+
+  const canSave =
+    groupsComplete(groupSlots) &&
+    thirdSelected.length === 8 &&
+    KNOCKOUT_STAGES.every((st) => knockout[st.key].length === stageCount(st.key)) &&
+    medals.gold &&
+    medals.silver &&
+    medals.bronze;
 
   const save = async () => {
     setBusy(true);
     setErr(null);
     setMsg(null);
     try {
-      const actualGroupStandings = GROUP_LETTERS.flatMap((g) =>
-        (groupSlots[g] as string[]).map((team_id, idx) => ({
-          group_letter: g,
-          team_id,
-          actual_position: idx + 1,
-        }))
-      );
-      const actualMatchResults = Object.entries(matchPicks)
-        .filter(([, v]) => v === "1" || v === "X" || v === "2")
-        .map(([match_id, actual_result]) => ({ match_id, actual_result: actual_result as "1" | "X" | "2" }));
-      const actualKnockout = KNOCKOUT_STAGES.flatMap((st) => (knockout[st.key] ?? []).map((team_id) => ({ stage: st.key, team_id })));
-      const actualMedals = (["gold", "silver", "bronze"] as const).map((m) => ({ medal: m, team_id: medals[m]! }));
-      const goalsTrim = bonus.goals.trim();
-      const actualBonus = {
-        sweden_first_scorer: bonus.sweden.trim() ? bonus.sweden.trim() : null,
-        top_scorer: bonus.top.trim() ? bonus.top.trim() : null,
-        top_scorer_goals: goalsTrim ? Number(goalsTrim) : null,
-      };
       await invokeFunction(
         "admin-save-results",
-        { actualGroupStandings, actualMatchResults, actualKnockout, actualMedals, actualBonus },
+        {
+          actualGroupStandings: slotsToRows(groupSlots),
+          actualThirdPlace: thirdSelected.map((team_id) => ({ team_id })),
+          actualKnockout: KNOCKOUT_STAGES.flatMap((st) =>
+            knockout[st.key].map((team_id) => ({ stage: st.key, team_id }))
+          ),
+          actualMedals: (["gold", "silver", "bronze"] as const).map((m) => ({
+            medal: m,
+            team_id: medals[m]!,
+          })),
+          actualBonus: {
+            sweden_first_scorer: bonus.sweden.trim() || null,
+            top_scorer: bonus.top.trim() || null,
+            top_scorer_goals: bonus.goals.trim() ? Number(bonus.goals) : null,
+          },
+        },
         token
       );
       setMsg("Sparat.");
@@ -148,84 +143,119 @@ export function AdminResultsPage() {
     }
   };
 
+  const toggleKnockout = (stage: KnockoutStageKey, id: string) => {
+    const max = stageCount(stage);
+    const cur = [...knockout[stage]];
+    const idx = cur.indexOf(id);
+    if (idx >= 0) cur.splice(idx, 1);
+    else if (cur.length < max) cur.push(id);
+    setKnockout({ ...knockout, [stage]: cur });
+  };
+
   return (
-    <div style={{ display: "grid", gap: 14 }}>
+    <div className="admin-results">
       {loading && <p className="muted">Laddar…</p>}
-      {err && <p style={{ color: "var(--danger)" }}>{err}</p>}
+      {err && <p className="sim-error">{err}</p>}
       {msg && <p className="muted">{msg}</p>}
 
-      {!loading && !!teams.length && (
+      {!loading && teams.length > 0 && (
         <>
-          <div className="card" style={{ padding: 12 }}>
-            <h2 className="h2" style={{ marginTop: 0 }}>
-              Faktiska grupptabeller
-            </h2>
-            <GroupStep teams={teams} slots={groupSlots} setSlots={setGroupSlots} />
-          </div>
+          <GroupStageSimulator teams={teams} slots={groupSlots} setSlots={setGroupSlots} />
 
-          <div className="card" style={{ padding: 12 }}>
-            <h2 className="h2" style={{ marginTop: 0 }}>
-              Faktiska gruppspelsmatcher
-            </h2>
-            <MatchRoundStep
-              title="Omgång 1"
-              round={1}
-              matches={matches}
-              teamById={teamById}
-              picks={matchPicks}
-              setPick={(id, v) => setMatchPicks((p) => ({ ...p, [id]: v }))}
-            />
-            <div style={{ height: 12 }} />
-            <MatchRoundStep
-              title="Omgång 2"
-              round={2}
-              matches={matches}
-              teamById={teamById}
-              picks={matchPicks}
-              setPick={(id, v) => setMatchPicks((p) => ({ ...p, [id]: v }))}
-            />
-            <div style={{ height: 12 }} />
-            <MatchRoundStep
-              title="Omgång 3"
-              round={3}
-              matches={matches}
-              teamById={teamById}
-              picks={matchPicks}
-              setPick={(id, v) => setMatchPicks((p) => ({ ...p, [id]: v }))}
-            />
-          </div>
+          {groupsComplete(groupSlots) && (
+            <section className="admin-block">
+              <SectionHeading title="BÄSTA GRUPPTREOR (FAKTISKT)" subtitle="Välj de 8 grupptreor som gick vidare." />
+              <p className="sim-counter">{thirdSelected.length}/8 valda</p>
+              <div className="third-grid">
+                {thirds.map(({ group, teamId }) => {
+                  const t = teamById.get(teamId);
+                  if (!t) return null;
+                  const on = thirdSelected.includes(teamId);
+                  return (
+                    <button
+                      key={teamId}
+                      type="button"
+                      className="third-card"
+                      data-selected={on ? "true" : "false"}
+                      onClick={() =>
+                        setThirdSelected((cur) =>
+                          cur.includes(teamId) ? cur.filter((x) => x !== teamId) : cur.length < 8 ? [...cur, teamId] : cur
+                        )
+                      }
+                    >
+                      <span className="third-card-group">Grupp {group}</span>
+                      <TeamPill team={t} selected={on} />
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
 
-          <div className="card" style={{ padding: 12 }}>
-            <h2 className="h2" style={{ marginTop: 0 }}>
-              Faktiska slutspelslag & medaljer
-            </h2>
-            <KnockoutStep teams={teams} knockout={knockout} setKnockout={setKnockout} medals={medals} setMedals={setMedals} />
-          </div>
+          {KNOCKOUT_STAGES.map((st) => (
+            <section key={st.key} className="admin-block">
+              <SectionHeading title={st.label.toUpperCase()} subtitle={`Välj ${stageCount(st.key)} lag som nådde denna runda.`} />
+              <p className="sim-counter">
+                {knockout[st.key].length}/{stageCount(st.key)} valda
+              </p>
+              <div className="admin-team-grid">
+                {teams
+                  .slice()
+                  .sort((a, b) => a.name.localeCompare(b.name, "sv"))
+                  .map((t) => (
+                    <TeamPill
+                      key={`${st.key}-${t.id}`}
+                      team={t}
+                      selected={knockout[st.key].includes(t.id)}
+                      onClick={() => toggleKnockout(st.key, t.id)}
+                    />
+                  ))}
+              </div>
+            </section>
+          ))}
 
-          <div className="card" style={{ padding: 12 }}>
-            <h2 className="h2" style={{ marginTop: 0 }}>
-              Faktiska bonusresultat
-            </h2>
-            <div className="field">
-              <label style={{ fontWeight: 900 }}>Sveriges första målskytt</label>
-              <input className="input" value={bonus.sweden} onChange={(e) => setBonus((b) => ({ ...b, sweden: e.target.value }))} />
-            </div>
-            <div className="field" style={{ marginTop: 10 }}>
-              <label style={{ fontWeight: 900 }}>Skytteligavinnare</label>
-              <input className="input" value={bonus.top} onChange={(e) => setBonus((b) => ({ ...b, top: e.target.value }))} />
-            </div>
-            <div className="field" style={{ marginTop: 10 }}>
-              <label style={{ fontWeight: 900 }}>Skytteligamål (för utslag)</label>
-              <input className="input" inputMode="numeric" value={bonus.goals} onChange={(e) => setBonus((b) => ({ ...b, goals: e.target.value }))} />
-            </div>
-          </div>
+          <section className="admin-block">
+            <SectionHeading title="MEDALJER" subtitle="Faktiska medaljörer." />
+            {(["gold", "silver", "bronze"] as const).map((mk) => (
+              <div key={mk} className="medal-pick-row">
+                <span className="medal-label">{mk === "gold" ? "Guld" : mk === "silver" ? "Silver" : "Brons"}</span>
+                <select
+                  className="input"
+                  value={medals[mk] ?? ""}
+                  onChange={(e) => setMedals({ ...medals, [mk]: e.target.value || undefined })}
+                >
+                  <option value="">—</option>
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.flag} {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ))}
+          </section>
+
+          <section className="admin-block bonus-card">
+            <SectionHeading title="BONUS" />
+            <label className="bonus-field">
+              <span className="bonus-label">Sveriges första målskytt</span>
+              <input className="input" value={bonus.sweden} onChange={(e) => setBonus({ ...bonus, sweden: e.target.value })} />
+            </label>
+            <label className="bonus-field">
+              <span className="bonus-label">Skytteligavinnare</span>
+              <input className="input" value={bonus.top} onChange={(e) => setBonus({ ...bonus, top: e.target.value })} />
+            </label>
+            <label className="bonus-field">
+              <span className="bonus-label">Skytteligamål (utslag)</span>
+              <input className="input" inputMode="numeric" value={bonus.goals} onChange={(e) => setBonus({ ...bonus, goals: e.target.value })} />
+            </label>
+          </section>
 
           <div className="sticky-bottom">
             <div className="container">
               <button type="button" className="btn btn-primary" disabled={!canSave || busy} onClick={() => void save()}>
                 {busy ? "Sparar…" : "Spara faktiska resultat"}
               </button>
-              {!canSave && <div className="muted" style={{ marginTop: 8, fontSize: 13 }}>Alla delar måste vara kompletta innan du kan spara.</div>}
             </div>
           </div>
         </>

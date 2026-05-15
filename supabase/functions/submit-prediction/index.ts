@@ -2,10 +2,19 @@ import { corsHeaders, jsonResponse } from "../_shared/cors.ts";
 import { serviceClient } from "../_shared/supabase.ts";
 import { GROUP_LETTERS, KNOCKOUT_STAGES, type MedalKey } from "../_shared/scoring.ts";
 
+type BracketMatchRow = {
+  stage: string;
+  matchIndex: number;
+  homeTeamId: string;
+  awayTeamId: string;
+  winnerTeamId: string;
+};
+
 type SubmitBody = {
   fullName: string;
   groupStandings: Record<string, string[]>;
-  matchPredictions: Record<string, "1" | "X" | "2">;
+  thirdPlaceTeams: string[];
+  bracketMatches: BracketMatchRow[];
   knockout: Record<string, string[]>;
   medals: Record<MedalKey, string>;
   bonus: { swedenFirstScorer: string; topScorer: string; topScorerGoals: number | null };
@@ -18,10 +27,10 @@ function esc(s: string): string {
 function buildEmailHtml(payload: {
   fullName: string;
   submittedAt: string;
-  teams: { id: string; name: string; flag: string; group_letter: string }[];
+  teams: { id: string; name: string; flag: string }[];
   groupStandings: { group_letter: string; team_id: string; predicted_position: number }[];
-  matchPredictions: { match_id: string; prediction: string }[];
-  matches: { id: string; round: number; match_order: number; home_team_id: string; away_team_id: string }[];
+  thirdPlaceTeams: string[];
+  bracketMatches: BracketMatchRow[];
   knockout: { stage: string; team_id: string }[];
   medals: { medal: string; team_id: string }[];
   bonus: { sweden_first_scorer: string; top_scorer: string; top_scorer_goals: number | null };
@@ -34,14 +43,18 @@ function buildEmailHtml(payload: {
       return `<tr><td>${esc(g.group_letter)}</td><td>${g.predicted_position}</td><td>${esc(t?.flag ?? "")} ${esc(t?.name ?? g.team_id)}</td></tr>`;
     })
     .join("");
-  const matchRows = payload.matches
-    .slice()
-    .sort((a, b) => a.round - b.round || a.match_order - b.match_order)
+  const thirdRows = payload.thirdPlaceTeams
+    .map((id) => {
+      const t = team(id);
+      return `<li>${esc(t?.flag ?? "")} ${esc(t?.name ?? id)}</li>`;
+    })
+    .join("");
+  const bracketRows = payload.bracketMatches
     .map((m) => {
-      const p = payload.matchPredictions.find((x) => x.match_id === m.id)?.prediction ?? "";
-      const h = team(m.home_team_id);
-      const a = team(m.away_team_id);
-      return `<tr><td>${m.round}</td><td>${m.match_order}</td><td>${esc(h?.flag ?? "")} ${esc(h?.name ?? "")} vs ${esc(a?.flag ?? "")} ${esc(a?.name ?? "")}</td><td><b>${esc(p)}</b></td></tr>`;
+      const h = team(m.homeTeamId);
+      const a = team(m.awayTeamId);
+      const w = team(m.winnerTeamId);
+      return `<tr><td>${esc(m.stage)}</td><td>${m.matchIndex + 1}</td><td>${esc(h?.flag ?? "")} ${esc(h?.name ?? "")} vs ${esc(a?.flag ?? "")} ${esc(a?.name ?? "")}</td><td><b>${esc(w?.flag ?? "")} ${esc(w?.name ?? "")}</b></td></tr>`;
     })
     .join("");
   const ko = payload.knockout
@@ -60,10 +73,11 @@ function buildEmailHtml(payload: {
   <p><b>Namn:</b> ${esc(payload.fullName)}</p>
   <p><b>Tidpunkt:</b> ${esc(payload.submittedAt)}</p>
   <h2>Gruppositioner</h2>
-  <table border="1" cellpadding="6" cellspacing="0"><thead><tr><th>Grupp</th><th>Plac.</th><th>Lag</th></tr></thead><tbody>${gsRows}</tbody></table>
-  <h2>Gruppmatcher</h2>
-  <table border="1" cellpadding="6" cellspacing="0"><thead><tr><th>Omgång</th><th>#</th><th>Match</th><th>Tips</th></tr></thead><tbody>${matchRows}</tbody></table>
-  <h2>Slutspel</h2><ul>${ko}</ul>
+  <table border="1" cellpadding="6"><thead><tr><th>Grupp</th><th>Plac.</th><th>Lag</th></tr></thead><tbody>${gsRows}</tbody></table>
+  <h2>Bästa grupptreor (8)</h2><ul>${thirdRows}</ul>
+  <h2>Slutspelsmatcher</h2>
+  <table border="1" cellpadding="6"><thead><tr><th>Runda</th><th>#</th><th>Match</th><th>Vinnare</th></tr></thead><tbody>${bracketRows}</tbody></table>
+  <h2>Lag per slutspelsrunda</h2><ul>${ko}</ul>
   <h2>Medaljer</h2><ul>${medals}</ul>
   <h2>Bonus</h2>
   <ul>
@@ -83,17 +97,13 @@ async function sendResend(html: string, subject: string) {
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({ from, to: [to], subject, html }),
   });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`Resend ${res.status}: ${t}`);
-  }
+  if (!res.ok) throw new Error(`Resend ${res.status}: ${await res.text()}`);
 }
 
 function validatePayload(
   body: SubmitBody,
   teamIds: Set<string>,
-  teamsByGroup: Map<string, Set<string>>,
-  matchIds: Set<string>
+  teamsByGroup: Map<string, Set<string>>
 ): string | null {
   const name = (body.fullName ?? "").trim();
   if (!name) return "Namn saknas";
@@ -101,35 +111,34 @@ function validatePayload(
     const arr = body.groupStandings?.[g];
     if (!Array.isArray(arr) || arr.length !== 4) return `Grupp ${g} är inte komplett`;
     const s = new Set(arr);
-    if (s.size !== 4) return `Grupp ${g}: dubbletter eller saknade lag`;
+    if (s.size !== 4) return `Grupp ${g}: dubbletter`;
     const allowed = teamsByGroup.get(g);
     if (!allowed) return `Okänd grupp ${g}`;
-    for (const id of arr) {
-      if (!teamIds.has(id) || !allowed.has(id)) return `Ogiltigt lag i grupp ${g}`;
-    }
+    for (const id of arr) if (!teamIds.has(id) || !allowed.has(id)) return `Ogiltigt lag i grupp ${g}`;
   }
-  for (const mid of matchIds) {
-    const p = body.matchPredictions?.[mid];
-    if (p !== "1" && p !== "X" && p !== "2") return "Alla gruppmatcher måste ha tips";
-  }
+  const thirds = body.thirdPlaceTeams ?? [];
+  if (thirds.length !== 8 || new Set(thirds).size !== 8) return "Välj exakt 8 grupptreor";
+  for (const id of thirds) if (!teamIds.has(id)) return "Ogiltig grupptrea";
+  const stageCounts: Record<string, number> = {
+    round_32: 32,
+    round_16: 16,
+    quarter: 8,
+    semi: 4,
+    final_two: 2,
+  };
   for (const st of KNOCKOUT_STAGES) {
     const arr = body.knockout?.[st.key];
-    if (!Array.isArray(arr) || arr.length !== st.count) return `${st.label}: fel antal lag`;
-    const s = new Set(arr);
-    if (s.size !== st.count) return `${st.label}: dubbletter`;
+    const expected = stageCounts[st.key];
+    if (!Array.isArray(arr) || arr.length !== expected) return `${st.label}: fel antal lag`;
+    if (new Set(arr).size !== expected) return `${st.label}: dubbletter`;
     for (const id of arr) if (!teamIds.has(id)) return `${st.label}: okänt lag`;
   }
   const g = body.medals?.gold;
   const sil = body.medals?.silver;
   const b = body.medals?.bronze;
-  if (!g || !sil || !b) return "Alla medaljer måste väljas";
-  if (g === sil || g === b || sil === b) return "Medaljerna måste vara unika lag";
-  for (const id of [g, sil, b]) if (!teamIds.has(id)) return "Ogiltigt medaljlag";
-  if (typeof body.bonus?.swedenFirstScorer !== "string" || typeof body.bonus?.topScorer !== "string") {
-    return "Bonusfrågor saknas";
-  }
-  const goals = body.bonus.topScorerGoals;
-  if (goals != null && (!Number.isFinite(goals) || goals < 0)) return "Ogiltigt utslagsmål";
+  if (!g || !sil || !b) return "Medaljer saknas";
+  if (g === sil || g === b || sil === b) return "Medaljerna måste vara unika";
+  if (!body.bracketMatches?.length) return "Slutspelstips saknas";
   return null;
 }
 
@@ -145,22 +154,16 @@ Deno.serve(async (req) => {
   }
 
   const sb = serviceClient();
-  const [{ data: teams, error: e1 }, { data: matches, error: e2 }] = await Promise.all([
-    sb.from("teams").select("id,name,flag,group_letter,sort_order"),
-    sb.from("matches").select("id,round,match_order,home_team_id,away_team_id"),
-  ]);
-  if (e1 || e2 || !teams?.length || !matches?.length) {
-    return jsonResponse({ error: "Kunde inte läsa lag/matcher" }, { status: 500 });
-  }
+  const { data: teams, error: e1 } = await sb.from("teams").select("id,name,flag,group_letter,sort_order");
+  if (e1 || !teams?.length) return jsonResponse({ error: "Kunde inte läsa lag" }, { status: 500 });
   const teamIds = new Set(teams.map((t) => t.id));
   const teamsByGroup = new Map<string, Set<string>>();
   for (const t of teams) {
     if (!teamsByGroup.has(t.group_letter)) teamsByGroup.set(t.group_letter, new Set());
     teamsByGroup.get(t.group_letter)!.add(t.id);
   }
-  const matchIds = new Set(matches.map((m) => m.id));
 
-  const err = validatePayload(body, teamIds, teamsByGroup, matchIds);
+  const err = validatePayload(body, teamIds, teamsByGroup);
   if (err) return jsonResponse({ error: err }, { status: 400 });
 
   const submittedAt = new Date().toISOString();
@@ -174,20 +177,24 @@ Deno.serve(async (req) => {
       predicted_position: idx + 1,
     }))
   );
-  const matchRows = [...matchIds].map((mid) => ({
-    participant_id: pid,
-    match_id: mid,
-    prediction: body.matchPredictions[mid],
-  }));
-  const koRows = KNOCKOUT_STAGES.flatMap((st) => (body.knockout[st.key] ?? []).map((teamId) => ({
+  const thirdRows = body.thirdPlaceTeams.map((team_id) => ({ participant_id: pid, team_id }));
+  const koRows = KNOCKOUT_STAGES.flatMap((st) => (body.knockout[st.key] ?? []).map((team_id) => ({
     participant_id: pid,
     stage: st.key,
-    team_id: teamId,
+    team_id,
   })));
-  const medalRows: { participant_id: string; medal: MedalKey; team_id: string }[] = [
-    { participant_id: pid, medal: "gold", team_id: body.medals.gold },
-    { participant_id: pid, medal: "silver", team_id: body.medals.silver },
-    { participant_id: pid, medal: "bronze", team_id: body.medals.bronze },
+  const bracketRows = body.bracketMatches.map((m) => ({
+    participant_id: pid,
+    stage: m.stage,
+    match_index: m.matchIndex,
+    home_team_id: m.homeTeamId,
+    away_team_id: m.awayTeamId,
+    winner_team_id: m.winnerTeamId,
+  }));
+  const medalRows = [
+    { participant_id: pid, medal: "gold" as MedalKey, team_id: body.medals.gold },
+    { participant_id: pid, medal: "silver" as MedalKey, team_id: body.medals.silver },
+    { participant_id: pid, medal: "bronze" as MedalKey, team_id: body.medals.bronze },
   ];
 
   const { error: ep } = await sb.from("participants").insert({
@@ -198,19 +205,18 @@ Deno.serve(async (req) => {
     email_sent: false,
     email_error: null,
   });
-  if (ep) {
-    console.error(ep);
-    return jsonResponse({ error: "Kunde inte spara deltagare" }, { status: 500 });
-  }
+  if (ep) return jsonResponse({ error: "Kunde inte spara deltagare" }, { status: 500 });
 
   const ins = async (table: string, rows: unknown[]) => {
+    if (!rows.length) return;
     const { error } = await sb.from(table).insert(rows as never);
     if (error) throw error;
   };
 
   try {
     await ins("group_standing_predictions", groupRows);
-    await ins("match_predictions", matchRows);
+    await ins("third_place_predictions", thirdRows);
+    await ins("bracket_match_predictions", bracketRows);
     await ins("knockout_predictions", koRows);
     await ins("medal_predictions", medalRows);
     await ins("bonus_predictions", [{
@@ -225,6 +231,11 @@ Deno.serve(async (req) => {
       group_position_points: 0,
       group_match_points: 0,
       knockout_points: 0,
+      round_32_points: 0,
+      round_16_points: 0,
+      quarter_points: 0,
+      semi_points: 0,
+      final_points: 0,
       medal_points: 0,
       bonus_points: 0,
       tie_breaker_difference: null,
@@ -241,8 +252,8 @@ Deno.serve(async (req) => {
     submittedAt,
     teams,
     groupStandings: groupRows,
-    matchPredictions: matchRows,
-    matches,
+    thirdPlaceTeams: body.thirdPlaceTeams,
+    bracketMatches: body.bracketMatches,
     knockout: koRows,
     medals: medalRows,
     bonus: {
@@ -262,6 +273,5 @@ Deno.serve(async (req) => {
   }
 
   await sb.from("participants").update({ email_sent, email_error }).eq("id", pid);
-
   return jsonResponse({ ok: true, participantId: pid, email_sent, email_error });
 });

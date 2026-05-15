@@ -24,7 +24,8 @@ Deno.serve(async (req) => {
     const [
       { data: p },
       { data: gsp },
-      { data: mp },
+      { data: tp },
+      { data: bp },
       { data: kp },
       { data: med },
       { data: bon },
@@ -33,19 +34,29 @@ Deno.serve(async (req) => {
     ] = await Promise.all([
       sb.from("participants").select("id,full_name,submitted_at,is_submitted,total_points,email_sent,email_error,created_at").eq("id", pid).maybeSingle(),
       sb.from("group_standing_predictions").select("*").eq("participant_id", pid),
-      sb.from("match_predictions").select("*").eq("participant_id", pid),
+      sb.from("third_place_predictions").select("*").eq("participant_id", pid),
+      sb.from("bracket_match_predictions").select("*").eq("participant_id", pid),
       sb.from("knockout_predictions").select("*").eq("participant_id", pid),
       sb.from("medal_predictions").select("*").eq("participant_id", pid),
       sb.from("bonus_predictions").select("*").eq("participant_id", pid).maybeSingle(),
       sb.from("scoring_logs").select("*").eq("participant_id", pid).order("created_at", { ascending: true }),
       sb.from("leaderboard").select("*").eq("participant_id", pid).maybeSingle(),
     ]);
-    return { participant: p, groupStandings: gsp, matchPredictions: mp, knockout: kp, medals: med, bonus: bon, scoringLogs: logs, leaderboard: lb };
+    return {
+      participant: p,
+      groupStandings: gsp,
+      thirdPlace: tp,
+      bracketMatches: bp,
+      knockout: kp,
+      medals: med,
+      bonus: bon,
+      scoringLogs: logs,
+      leaderboard: lb,
+    };
   };
 
   if (body.scope === "participant") {
-    const b = await loadParticipantBundle(body.participantId);
-    return jsonResponse(b);
+    return jsonResponse(await loadParticipantBundle(body.participantId));
   }
 
   const { data: parts, error } = await sb
@@ -60,31 +71,22 @@ Deno.serve(async (req) => {
     bundles.push(await loadParticipantBundle(row.id));
   }
 
-  const [
-    { data: teams },
-    { data: matches },
-    { data: ags },
-    { data: amr },
-    { data: ako },
-    { data: amd },
-    { data: abn },
-  ] = await Promise.all([
-    sb.from("teams").select("*").order("group_letter", { ascending: true }).order("sort_order", { ascending: true }),
-    sb.from("matches").select("*").order("round").order("match_order"),
-    sb.from("actual_group_standings").select("*"),
-    sb.from("actual_match_results").select("*"),
-    sb.from("actual_knockout_results").select("*"),
-    sb.from("actual_medals").select("*"),
-    sb.from("actual_bonus_results").select("*").limit(1).maybeSingle(),
-  ]);
+  const [{ data: teams }, { data: ags }, { data: atp }, { data: ako }, { data: amd }, { data: abn }] =
+    await Promise.all([
+      sb.from("teams").select("*").order("group_letter", { ascending: true }).order("sort_order", { ascending: true }),
+      sb.from("actual_group_standings").select("*"),
+      sb.from("actual_third_place").select("team_id"),
+      sb.from("actual_knockout_results").select("*"),
+      sb.from("actual_medals").select("*"),
+      sb.from("actual_bonus_results").select("*").limit(1).maybeSingle(),
+    ]);
 
   return jsonResponse({
     participants: bundles,
     teams,
-    matches,
     actuals: {
       groupStandings: ags ?? [],
-      matchResults: amr ?? [],
+      thirdPlace: atp ?? [],
       knockout: ako ?? [],
       medals: amd ?? [],
       bonus: abn ?? null,

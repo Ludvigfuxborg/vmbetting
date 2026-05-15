@@ -62,6 +62,14 @@ END $$;
 DO $$
 DECLARE
   ns uuid := '11111111-1111-4111-8111-111111111111'::uuid;
+  tid text[] := ARRAY[
+    'Mexico','Sydafrika','Sydkorea','Tjeckien','Kanada','Bosnien-Hercegovina','Qatar','Schweiz',
+    'Brasilien','Marocko','Haiti','Skottland','USA','Paraguay','Australien','Turkiet',
+    'Tyskland','Curacao','Elfenbenskusten','Ecuador','Nederländerna','Japan','Sverige','Tunisien',
+    'Belgien','Egypten','Iran','Nya Zeeland','Spanien','Kap Verde','Saudiarabien','Uruguay',
+    'Frankrike','Senegal','Irak','Norge','Argentina','Algeriet','Österrike','Jordanien',
+    'Portugal','D.R Kongo','Uzbekistan','Colombia','England','Kroatien','Ghana','Panama'
+  ];
   r1 text[][] := ARRAY[
     ARRAY['Mexico','Sydafrika'],ARRAY['Sydkorea','Tjeckien'],ARRAY['Kanada','Bosnien-Hercegovina'],ARRAY['USA','Paraguay'],
     ARRAY['Qatar','Schweiz'],ARRAY['Brasilien','Marocko'],ARRAY['Haiti','Skottland'],ARRAY['Australien','Turkiet'],

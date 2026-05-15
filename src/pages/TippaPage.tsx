@@ -1,18 +1,36 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { useTeamsMatches } from "@/hooks/useTeamsMatches";
-import { clearDraft, emptyDraft, groupsComplete, loadDraft, saveDraft, type Draft } from "@/tippa/draft";
-import { buildSubmitPayload } from "@/tippa/submitPayload";
+import {
+  allWinnersPicked,
+  deriveMedals,
+  getMatchesForStage,
+  type BracketStage,
+} from "@/lib/bracket";
+import { useTeams } from "@/hooks/useTeams";
+import { BonusQuestions } from "@/components/simulator/BonusQuestions";
+import { BracketRound } from "@/components/simulator/BracketRound";
+import { GroupStageSimulator } from "@/components/simulator/GroupStageSimulator";
+import { MedalSelector } from "@/components/simulator/MedalSelector";
+import { ReviewPrediction } from "@/components/simulator/ReviewPrediction";
+import { ThirdPlaceSelector } from "@/components/simulator/ThirdPlaceSelector";
 import { invokeFunction } from "@/lib/edge";
-import { GroupStep } from "@/components/tippa/GroupStep";
-import { MatchRoundStep, matchesRoundComplete } from "@/components/tippa/MatchRoundStep";
-import { KnockoutStep, knockoutValid } from "@/components/tippa/KnockoutStep";
-import { BonusStep } from "@/components/tippa/BonusStep";
-import { ReviewStep } from "@/components/tippa/ReviewStep";
+import {
+  clearDraft,
+  emptyDraft,
+  groupsComplete,
+  loadDraft,
+  saveDraft,
+  setBracketWinner,
+  thirdPlaceComplete,
+  type Draft,
+} from "@/tippa/draft";
+import { buildSubmitPayload } from "@/tippa/submitPayload";
+
+const TOTAL_STEPS = 10;
 
 export function TippaPage() {
   const nav = useNavigate();
-  const { teams, matches, teamById, error, loading } = useTeamsMatches();
+  const { teams, teamById, error, loading } = useTeams();
   const [step, setStep] = useState(1);
   const [draft, setDraft] = useState<Draft>(() => emptyDraft());
   const [hydrated, setHydrated] = useState(false);
@@ -34,83 +52,45 @@ export function TippaPage() {
     saveDraft(draft, step);
   }, [draft, step, hydrated]);
 
-  useEffect(() => {
-    if (!matches) return;
-    setDraft((d) => {
-      const nextMatches = { ...d.matches };
-      let changed = false;
-      for (const m of matches) {
-        if (nextMatches[m.id] === undefined) {
-          nextMatches[m.id] = "";
-          changed = true;
-        }
-      }
-      return changed ? { ...d, matches: nextMatches } : d;
-    });
-  }, [matches]);
-
-  const matchIds = useMemo(() => (matches ?? []).map((m) => m.id), [matches]);
-
   const canNext = useMemo(() => {
-    if (!teams || !matches) return false;
+    if (!teams) return false;
     switch (step) {
       case 1:
         return draft.fullName.trim().length >= 2;
       case 2:
         return groupsComplete(draft.groupSlots);
       case 3:
-        return matchesRoundComplete(1, matches, draft.matches);
+        return thirdPlaceComplete(draft.thirdPlaceSelected);
       case 4:
-        return matchesRoundComplete(2, matches, draft.matches);
+        return allWinnersPicked("r32", draft.bracketWinners.r32);
       case 5:
-        return matchesRoundComplete(3, matches, draft.matches);
+        return allWinnersPicked("r16", draft.bracketWinners.r16);
       case 6:
-        return knockoutValid(draft.knockout, draft.medals);
+        return allWinnersPicked("qf", draft.bracketWinners.qf);
       case 7:
+        return allWinnersPicked("sf", draft.bracketWinners.sf);
+      case 8:
+        return Boolean(draft.bracketWinners.final) && Boolean(draft.bronzeTeamId) && Boolean(deriveMedals(draft.bracketWinners, draft.bronzeTeamId));
+      case 9:
         return true;
-      case 8: {
-        if (!teams || !matches) return false;
-        if (!acceptLock) return false;
-        return (
-          groupsComplete(draft.groupSlots) &&
-          matchesRoundComplete(1, matches, draft.matches) &&
-          matchesRoundComplete(2, matches, draft.matches) &&
-          matchesRoundComplete(3, matches, draft.matches) &&
-          knockoutValid(draft.knockout, draft.medals)
-        );
-      }
+      case 10:
+        return acceptLock && canCompleteAll(draft);
       default:
         return false;
     }
-  }, [acceptLock, draft, matches, step, teams]);
+  }, [acceptLock, draft, step, teams]);
 
-  const titleForStep = (s: number) => {
-    switch (s) {
-      case 1:
-        return "Fullständigt namn";
-      case 2:
-        return "Gruppositioner";
-      case 3:
-        return "Gruppspel - Omgång 1";
-      case 4:
-        return "Gruppspel - Omgång 2";
-      case 5:
-        return "Gruppspel - Omgång 3";
-      case 6:
-        return "Slutspel & medaljer";
-      case 7:
-        return "Bonusfrågor";
-      case 8:
-        return "Granska & skicka in";
-      default:
-        return "";
-    }
+  const pickWinner = (stage: BracketStage, matchIndex: number, teamId: string) => {
+    setDraft((d) => ({
+      ...d,
+      bracketWinners: setBracketWinner(d.bracketWinners, stage, matchIndex, teamId),
+      bronzeTeamId: stage === "sf" || stage === "final" ? null : d.bronzeTeamId,
+    }));
   };
 
   const submit = async () => {
     setFormErr(null);
-    if (!teams || !matches) return;
-    if (!knockoutValid(draft.knockout, draft.medals) || !groupsComplete(draft.groupSlots)) {
+    if (!canCompleteAll(draft)) {
       setFormErr("Tipset är inte komplett.");
       return;
     }
@@ -120,11 +100,8 @@ export function TippaPage() {
     }
     setBusy(true);
     try {
-      const body = buildSubmitPayload(draft, matchIds);
-      const res = await invokeFunction<{ ok: boolean; participantId: string; email_sent?: boolean; email_error?: string | null }>(
-        "submit-prediction",
-        body
-      );
+      const body = buildSubmitPayload(draft);
+      const res = await invokeFunction<{ ok: boolean; participantId: string }>("submit-prediction", body);
       clearDraft();
       nav(`/tack?id=${encodeURIComponent(res.participantId)}`);
     } catch (e) {
@@ -134,96 +111,128 @@ export function TippaPage() {
     }
   };
 
+  const stepLabel = STEP_LABELS[step] ?? "";
+
   return (
-    <div style={{ padding: "18px 0 110px" }}>
+    <div className="tippa-page">
       <div className="container">
-        <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
-          <Link className="btn btn-ghost" to="/" style={{ padding: "10px 10px" }}>
+        <div className="tippa-top">
+          <Link className="btn btn-ghost" to="/">
             Till startsidan
           </Link>
-          <div className="pill">
-            Steg {step} av 8
-          </div>
+          <span className="pill">
+            Steg {step} av {TOTAL_STEPS}
+          </span>
         </div>
 
-        <h1 className="h1" style={{ marginTop: 12 }}>
-          {titleForStep(step)}
-        </h1>
-        <p className="muted" style={{ marginTop: 0 }}>
-          Allt sparas automatiskt lokalt i webbläsaren tills du skickar in.
-        </p>
+        {step > 1 && step < 10 && <h1 className="sim-page-title">{stepLabel}</h1>}
+        <p className="muted tippa-hint">Allt sparas automatiskt lokalt tills du skickar in.</p>
 
-        {loading && <p className="muted">Laddar lag och matcher…</p>}
-        {error && <p style={{ color: "var(--danger)" }}>{error}</p>}
-        {formErr && <p style={{ color: "var(--danger)" }}>{formErr}</p>}
+        {loading && <p className="muted">Laddar lag…</p>}
+        {error && <p className="sim-error">{error}</p>}
+        {formErr && <p className="sim-error">{formErr}</p>}
 
-        {teams && matches && (
+        {teams && (
           <>
             {step === 1 && (
-              <div className="card" style={{ padding: 12 }}>
-                <div className="field">
-                  <label style={{ fontWeight: 900 }}>Fullständigt namn</label>
+              <div className="card sim-name-card">
+                <label className="field">
+                  <span className="bonus-label">Fullständigt namn</span>
                   <input
                     className="input"
                     value={draft.fullName}
                     onChange={(e) => setDraft({ ...draft, fullName: e.target.value })}
                     autoComplete="name"
                   />
-                </div>
+                </label>
               </div>
             )}
 
-            {step === 2 && <GroupStep teams={teams} slots={draft.groupSlots} setSlots={(gs) => setDraft({ ...draft, groupSlots: gs })} />}
+            {step === 2 && (
+              <GroupStageSimulator teams={teams} slots={draft.groupSlots} setSlots={(gs) => setDraft({ ...draft, groupSlots: gs })} />
+            )}
 
             {step === 3 && (
-              <MatchRoundStep
-                title="Gruppspel - Omgång 1"
-                round={1}
-                matches={matches}
+              <ThirdPlaceSelector
+                slots={draft.groupSlots}
+                selected={draft.thirdPlaceSelected}
+                setSelected={(ids) => setDraft({ ...draft, thirdPlaceSelected: ids })}
                 teamById={teamById}
-                picks={draft.matches}
-                setPick={(id, v) => setDraft({ ...draft, matches: { ...draft.matches, [id]: v } })}
               />
             )}
+
             {step === 4 && (
-              <MatchRoundStep
-                title="Gruppspel - Omgång 2"
-                round={2}
-                matches={matches}
+              <BracketRound
+                stage="r32"
+                matches={getMatchesForStage("r32", draft.groupSlots, draft.thirdPlaceSelected, draft.bracketWinners)}
+                winners={draft.bracketWinners.r32}
+                onPick={(idx, tid) => pickWinner("r32", idx, tid)}
                 teamById={teamById}
-                picks={draft.matches}
-                setPick={(id, v) => setDraft({ ...draft, matches: { ...draft.matches, [id]: v } })}
               />
             )}
+
             {step === 5 && (
-              <MatchRoundStep
-                title="Gruppspel - Omgång 3"
-                round={3}
-                matches={matches}
+              <BracketRound
+                stage="r16"
+                matches={getMatchesForStage("r16", draft.groupSlots, draft.thirdPlaceSelected, draft.bracketWinners)}
+                winners={draft.bracketWinners.r16}
+                onPick={(idx, tid) => pickWinner("r16", idx, tid)}
                 teamById={teamById}
-                picks={draft.matches}
-                setPick={(id, v) => setDraft({ ...draft, matches: { ...draft.matches, [id]: v } })}
               />
             )}
 
             {step === 6 && (
-              <KnockoutStep
-                teams={teams}
-                knockout={draft.knockout}
-                setKnockout={(k) => setDraft({ ...draft, knockout: k })}
-                medals={draft.medals}
-                setMedals={(m) => setDraft({ ...draft, medals: m })}
+              <BracketRound
+                stage="qf"
+                matches={getMatchesForStage("qf", draft.groupSlots, draft.thirdPlaceSelected, draft.bracketWinners)}
+                winners={draft.bracketWinners.qf}
+                onPick={(idx, tid) => pickWinner("qf", idx, tid)}
+                teamById={teamById}
               />
             )}
 
-            {step === 7 && <BonusStep draft={draft} setDraft={setDraft} />}
+            {step === 7 && (
+              <BracketRound
+                stage="sf"
+                matches={getMatchesForStage("sf", draft.groupSlots, draft.thirdPlaceSelected, draft.bracketWinners)}
+                winners={draft.bracketWinners.sf}
+                onPick={(idx, tid) => pickWinner("sf", idx, tid)}
+                teamById={teamById}
+              />
+            )}
 
             {step === 8 && (
               <>
-                <ReviewStep draft={draft} matches={matches} teamById={teamById} />
-                <label style={{ display: "flex", gap: 10, alignItems: "flex-start", marginTop: 12 }}>
+                <BracketRound
+                  stage="final"
+                  matches={getMatchesForStage("final", draft.groupSlots, draft.thirdPlaceSelected, draft.bracketWinners)}
+                  winners={[draft.bracketWinners.final]}
+                  onPick={(_, tid) =>
+                    setDraft((d) => ({
+                      ...d,
+                      bracketWinners: { ...d.bracketWinners, final: tid },
+                      bronzeTeamId: null,
+                    }))
+                  }
+                  teamById={teamById}
+                />
+                <MedalSelector
+                  bracketWinners={draft.bracketWinners}
+                  bronzeTeamId={draft.bronzeTeamId}
+                  setBronzeTeamId={(id) => setDraft({ ...draft, bronzeTeamId: id })}
+                  teamById={teamById}
+                />
+              </>
+            )}
+
+            {step === 9 && <BonusQuestions draft={draft} setDraft={setDraft} />}
+
+            {step === 10 && (
+              <>
+                <ReviewPrediction draft={draft} teamById={teamById} />
+                <label className="lock-check">
                   <input type="checkbox" checked={acceptLock} onChange={(e) => setAcceptLock(e.target.checked)} />
-                  <span style={{ fontWeight: 700 }}>Jag förstår att mitt tips låses när jag skickar in.</span>
+                  <span>Jag förstår att mitt tips låses när jag skickar in.</span>
                 </label>
               </>
             )}
@@ -232,23 +241,44 @@ export function TippaPage() {
       </div>
 
       <div className="sticky-bottom">
-        <div className="container" style={{ display: "grid", gap: 10 }}>
-          <div className="grid-2">
-            <button type="button" className="btn btn-secondary" disabled={step <= 1 || busy} onClick={() => setStep((s) => Math.max(1, s - 1))}>
-              Tillbaka
+        <div className="container tippa-nav">
+          <button type="button" className="btn btn-secondary" disabled={step <= 1 || busy} onClick={() => setStep((s) => s - 1)}>
+            Tillbaka
+          </button>
+          {step < TOTAL_STEPS ? (
+            <button type="button" className="btn btn-primary" disabled={!canNext || busy} onClick={() => setStep((s) => s + 1)}>
+              Nästa
             </button>
-            {step < 8 ? (
-              <button type="button" className="btn btn-primary" disabled={!canNext || busy} onClick={() => setStep((s) => Math.min(8, s + 1))}>
-                Gå vidare
-              </button>
-            ) : (
-              <button type="button" className="btn btn-primary" disabled={!canNext || busy} onClick={() => void submit()}>
-                {busy ? "Skickar…" : "Skicka in"}
-              </button>
-            )}
-          </div>
+          ) : (
+            <button type="button" className="btn btn-primary" disabled={!canNext || busy} onClick={() => void submit()}>
+              {busy ? "Skickar…" : "Skicka in"}
+            </button>
+          )}
         </div>
       </div>
     </div>
   );
+}
+
+const STEP_LABELS: Record<number, string> = {
+  1: "Fullständigt namn",
+  2: "GRUPPSPEL",
+  3: "BÄSTA GRUPPTREOR",
+  4: "16-DELSFINAL",
+  5: "ÅTTONDELSFINAL",
+  6: "KVARTSFINAL",
+  7: "SEMIFINAL",
+  8: "FINAL & MEDALJER",
+  9: "BONUSFRÅGOR",
+  10: "Granska tips",
+};
+
+function canCompleteAll(draft: Draft): boolean {
+  if (!groupsComplete(draft.groupSlots) || !thirdPlaceComplete(draft.thirdPlaceSelected)) return false;
+  if (!allWinnersPicked("r32", draft.bracketWinners.r32)) return false;
+  if (!allWinnersPicked("r16", draft.bracketWinners.r16)) return false;
+  if (!allWinnersPicked("qf", draft.bracketWinners.qf)) return false;
+  if (!allWinnersPicked("sf", draft.bracketWinners.sf)) return false;
+  if (!draft.bracketWinners.final || !draft.bronzeTeamId) return false;
+  return Boolean(deriveMedals(draft.bracketWinners, draft.bronzeTeamId));
 }
